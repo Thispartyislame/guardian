@@ -1,0 +1,162 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using Guardian.Core;
+using Guardian.Data;
+using Guardian.Ipc;
+
+namespace Guardian.Service;
+
+/// <summary>
+/// The Admin Console's way in. The pipe's ACL grants SYSTEM and Administrators only, and denies network
+/// logons. Because of UAC, an admin's normal (non-elevated) programs carry Administrators as "deny only",
+/// so only an elevated console can connect: a second check on top of the console's own manifest.
+/// </summary>
+public sealed class AdminPipeServer(
+    GuardianDb db, SessionTracker tracker, AccountDirectory accounts, ServiceInfo info, Alerts alerts,
+    ILogger<AdminPipeServer> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var first = true;
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream pipe;
+            try
+            {
+                pipe = Create(first);
+                first = false;
+            }
+            catch (Exception ex) when (first && ex is UnauthorizedAccessException or IOException)
+            {
+                // Someone created a pipe with our name before we started (pipe squatting).
+                alerts.Warning("admin-pipe", $"Could not create the admin pipe; another process may own its name. {ex.Message}");
+                await Task.Delay(TimeSpan.FromSeconds(10), ct).ContinueWith(_ => { });
+                continue;
+            }
+
+            try { await pipe.WaitForConnectionAsync(ct); }
+            catch (OperationCanceledException) { await pipe.DisposeAsync(); break; }
+            catch (Exception ex) { log.LogWarning(ex, "Admin pipe accept failed"); await pipe.DisposeAsync(); continue; }
+
+            _ = Task.Run(() => HandleAsync(pipe, ct), ct);
+        }
+    }
+
+    private static NamedPipeServerStream Create(bool firstInstance)
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
+
+        var options = PipeOptions.Asynchronous | (firstInstance ? PipeOptions.FirstPipeInstance : PipeOptions.None);
+        return NamedPipeServerStreamAcl.Create(PipeNames.Admin, PipeDirection.InOut,
+            NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, options, 0, 0, security);
+    }
+
+    private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        await using var _ = pipe;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            var reader = new StreamReader(pipe, Encoding.UTF8);
+            var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
+            var line = await reader.ReadLineAsync(timeout.Token);
+            if (line is null) return;
+
+            AdminResponse response;
+            try
+            {
+                var req = IpcJson.Deserialize<AdminRequest>(line) ?? throw new ArgumentException("Empty request.");
+                response = new AdminResponse(true, Data: Dispatch(req));
+            }
+            catch (Exception ex) when (ex is ArgumentException or KeyNotFoundException or InvalidOperationException
+                                           or System.Text.Json.JsonException)
+            {
+                response = new AdminResponse(false, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                log.LogError(ex, "Admin command failed");
+                response = new AdminResponse(false, "Internal error: " + ex.Message);
+            }
+            await writer.WriteLineAsync(IpcJson.Serialize(response).AsMemory(), timeout.Token);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException)
+        {
+            log.LogDebug(ex, "Admin client went away");
+        }
+    }
+
+    private System.Text.Json.JsonElement? Dispatch(AdminRequest req)
+    {
+        switch (req.Cmd)
+        {
+            case AdminCommands.Ping:
+                return IpcJson.ToElement(new PingResult(info.Version, info.StartedUtc));
+
+            case AdminCommands.Status:
+            {
+                var managed = db.GetManagedUsers().Select(m => m.Sid).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var sessions = tracker.Snapshot().Select(s => new SessionInfoDto(s.SessionId, s.User?.Sid, s.User?.Name,
+                    s.User is not null && managed.Contains(s.User.Sid), s.IsLocked, s.IsConnected, s.SinceUtc)).ToList();
+                var dayAgo = DateTimeOffset.UtcNow.AddDays(-1);
+                var recentAlerts = db.GetAlerts(1000).Count(a => a.AtUtc > dayAgo && a.Severity != "info");
+                return IpcJson.ToElement(new StatusResult(info.Version, info.StartedUtc, sessions, managed.Count, recentAlerts));
+            }
+
+            case AdminCommands.ListAccounts:
+                return IpcJson.ToElement(accounts.List());
+
+            case AdminCommands.SetManaged:
+            {
+                var args = req.Args.As<SetManagedArgs>() ?? throw new ArgumentException("Missing arguments.");
+                var account = accounts.List().FirstOrDefault(a => string.Equals(a.Sid, args.Sid, StringComparison.OrdinalIgnoreCase))
+                              ?? throw new KeyNotFoundException("No such account on this PC.");
+                if (args.Managed && AccountRules.WhyCannotManage(account) is { } why)
+                    throw new InvalidOperationException(why);
+                db.SetManaged(account.Sid, account.Name, args.Managed);
+                alerts.Info("console", $"{account.Name} is {(args.Managed ? "now" : "no longer")} managed.");
+                return null;
+            }
+
+            case AdminCommands.GetProfile:
+            {
+                var id = req.Args.As<ProfileArgs>()?.Id ?? GuardianDb.DefaultProfileId;
+                var p = db.GetProfile(id) ?? throw new KeyNotFoundException($"Profile {id} does not exist.");
+                return IpcJson.ToElement(new ProfileDto(p.Id, p.Name, p.Settings));
+            }
+
+            case AdminCommands.SaveProfile:
+            {
+                var args = req.Args.As<SaveProfileArgs>() ?? throw new ArgumentException("Missing arguments.");
+                db.SaveProfile(args.Id, args.Settings);
+                log.LogInformation("Profile {Id} saved from console", args.Id);
+                return null;
+            }
+
+            case AdminCommands.GetSettings:
+                return IpcJson.ToElement(new SettingsDto(db.RetentionDays));
+
+            case AdminCommands.SaveSettings:
+            {
+                var args = req.Args.As<SettingsDto>() ?? throw new ArgumentException("Missing arguments.");
+                if (args.RetentionDays is < Retention.MinDays or > Retention.MaxDays)
+                    throw new ArgumentException($"Retention must be {Retention.MinDays}-{Retention.MaxDays} days.");
+                db.SetSetting(SettingKeys.RetentionDays, args.RetentionDays.ToString());
+                log.LogInformation("Retention set to {Days} days", args.RetentionDays);
+                return null;
+            }
+
+            default:
+                throw new ArgumentException($"Unknown command '{req.Cmd}'.");
+        }
+    }
+}

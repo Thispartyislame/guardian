@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>Guardian.Console</AssemblyName>
+    <!-- Not "Guardian.Console" so it doesn't shadow System.Console inside the app. -->
+    <RootNamespace>Guardian.AdminConsole</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Guardian.Core\Guardian.Core.csproj" />
+    <ProjectReference Include="..\Guardian.Data\Guardian.Data.csproj" />
+    <ProjectReference Include="..\Guardian.Ipc\Guardian.Ipc.csproj" />
+  </ItemGroup>
+</Project>

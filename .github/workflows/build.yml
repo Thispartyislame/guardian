@@ -1,0 +1,22 @@
+# Builds and tests Guardian on Windows and uploads a ready-to-install zip.
+# Download it from the run's "Artifacts" section on the Actions tab.
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test and publish
+        shell: pwsh
+        run: ./installer/Build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guardian-dist
+          path: dist/
+          retention-days: 14
