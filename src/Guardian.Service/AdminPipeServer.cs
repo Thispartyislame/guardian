@@ -81,6 +81,13 @@ public sealed class AdminPipeServer(
         try
         {
             var pipe = Create(firstInstance);
+            if (!firstInstance && !OwnedByUs(pipe))
+            {
+                // All instances of a pipe share the first instance's security. If someone else created it
+                // (during a moment when we held no instance), we've just joined *their* pipe.
+                pipe.Dispose();
+                throw new UnauthorizedAccessException("The admin pipe exists but wasn't created by Guardian.");
+            }
             if (_createFailing)
             {
                 _createFailing = false;
@@ -99,6 +106,16 @@ public sealed class AdminPipeServer(
             }
             return null;
         }
+    }
+
+    private static bool OwnedByUs(NamedPipeServerStream pipe)
+    {
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+        // SYSTEM when running as the service; Administrators/the admin's SID only in --console dev mode.
+        using var me = WindowsIdentity.GetCurrent();
+        return owner is not null && (owner.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null))
+                                     || owner.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null))
+                                     || owner.Equals(me.User));
     }
 
     private static NamedPipeServerStream Create(bool firstInstance)

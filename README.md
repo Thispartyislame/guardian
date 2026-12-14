@@ -45,7 +45,8 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\Guardian\Uninstall.ps
 This stops the service, reverts every system change Guardian journaled, and removes the program. Your
 data in `C:\ProgramData\Guardian` is kept unless you add `-RemoveData`. If any change can't be reverted,
 it stops and leaves Guardian installed and running, because Guardian is the only thing that can undo
-those changes; the message says what to fix. `-Force` removes it anyway and leaves those changes in place.
+those changes; the message says what to fix. `-Force` removes it anyway and leaves those changes in place (your data is then always kept, since it
+holds the only record of those changes).
 
 ## Where things are
 

@@ -32,9 +32,9 @@ internal sealed class UserHive : IDisposable
         using (var key = hklm.OpenSubKey($@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"))
             profile = key?.GetValue("ProfileImagePath") as string;
         if (string.IsNullOrEmpty(profile))
-            throw new IOException($"No profile is registered for {sid}; can't load its registry hive.");
+            throw new HiveGoneException($"No profile is registered for {sid} (the account was probably removed).");
         var file = Path.Combine(Environment.ExpandEnvironmentVariables(profile), "NTUSER.DAT");
-        if (!File.Exists(file)) throw new FileNotFoundException($"Registry hive for {sid} not found.", file);
+        if (!File.Exists(file)) throw new HiveGoneException($"The registry hive for {sid} ({file}) no longer exists.");
 
         Privileges.Enable("SeBackupPrivilege", "SeRestorePrivilege");
         var rc = RegLoadKey(HKEY_USERS, sid, file);
@@ -65,6 +65,9 @@ internal sealed class UserHive : IDisposable
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegUnLoadKeyW")]
     private static extern int RegUnLoadKey(IntPtr hKey, string subKey);
 }
+
+/// <summary>The user's profile (and with it their registry hive) no longer exists, e.g. the account was removed.</summary>
+internal sealed class HiveGoneException(string message) : IOException(message);
 
 /// <summary>Turns on privileges the process token holds but has disabled by default.</summary>
 internal static class Privileges

@@ -13,21 +13,31 @@ namespace Guardian.Service;
 /// </summary>
 public sealed class RegistryChanges(GuardianDb db, ILogger log)
 {
+    // One change at a time, process-wide: two callers loading and unloading the same user's hive at once
+    // would unload it under each other.
+    private static readonly object Gate = new();
+
     /// <param name="keyPath">Full path, e.g. HKEY_USERS\S-1-5-21-...\Software\Policies\Google\Chrome</param>
     public void Set(string keyPath, string name, object value, RegistryValueKind kind)
+    {
+        lock (Gate) SetCore(keyPath, name, value, kind);
+    }
+
+    private void SetCore(string keyPath, string name, object value, RegistryValueKind kind)
     {
         var path = RegistryPath.Parse(keyPath);
         using var hive = path.UserSid is null ? null : UserHive.Acquire(path.UserSid, log);
         using (var root = OpenRoot(path))
         {
-            // Create missing keys one level at a time and journal each one we really created.
+            // Create missing keys one level at a time. Journal first: if the create then fails, reverting a
+            // key that doesn't exist is a no-op, whereas a key created without a journal entry would never be removed.
             foreach (var partial in path.KeysToEnsure())
             {
                 using (var existing = root.OpenSubKey(partial))
                     if (existing is not null) continue;
+                db.AddJournal(JournalKinds.RegistryKey, $@"{path.Hive}\{partial}", null, false, null, null, null);
                 using (var created = root.CreateSubKey(partial))
                     if (created is null) throw new IOException($@"Could not create {path.Hive}\{partial}");
-                db.AddJournal(JournalKinds.RegistryKey, $@"{path.Hive}\{partial}", null, false, null, null, null);
             }
 
             using var key = root.OpenSubKey(path.SubKey, writable: true) ?? throw new IOException($"Cannot open {keyPath}");
@@ -61,7 +71,7 @@ public sealed class RegistryChanges(GuardianDb db, ILogger log)
         {
             try
             {
-                Revert(e);
+                lock (Gate) Revert(e);
                 db.MarkReverted(e);
                 log.LogInformation("Reverted {Kind} {Target} {Name}", e.Kind, e.Target, e.Name);
             }
@@ -78,8 +88,18 @@ public sealed class RegistryChanges(GuardianDb db, ILogger log)
     {
         var path = RegistryPath.Parse(e.Target);
         // Load the user's hive if they're signed out. If it can't be loaded this throws, so the entry
-        // is not wrongly marked as reverted.
-        using var hive = path.UserSid is null ? null : UserHive.Acquire(path.UserSid, log);
+        // is not wrongly marked as reverted. If the account itself is gone there is nothing left to undo.
+        UserHive? hive = null;
+        if (path.UserSid is not null)
+        {
+            try { hive = UserHive.Acquire(path.UserSid, log); }
+            catch (HiveGoneException ex)
+            {
+                log.LogWarning("Nothing to revert for {Target}\\{Name}: {Reason}", e.Target, e.Name, ex.Message);
+                return;
+            }
+        }
+        using var _ = hive;
         using var root = OpenRoot(path);
         switch (e.Kind)
         {

@@ -24,7 +24,7 @@ If you downloaded the zip from GitHub, Windows may show "Windows protected your 
 - [ ] **Accounts:** Kid's account is listed (if not: sign in as Kid once, sign out, Refresh). Your account shows Administrator = ✔.
 - [ ] Select your own account → Manage → refused with the "administrator" message.
 - [ ] Select Kid → Manage → Managed = ✔. Alerts tab shows "… is now managed".
-- [ ] Elevated: `Stop-Service Guardian` while the console is open → within 5 s the Overview says "not reachable", the sessions list empties, and the status bar says "retrying". `Start-Service Guardian` → it reconnects by itself.
+- [ ] Elevated: `Stop-Service Guardian` while the console is open → within about 10 s the Overview says "not reachable", the sessions list empties, and the status bar says "retrying". `Start-Service Guardian` → it reconnects by itself.
 - [ ] **Screen time:** shows 120 for Mon–Fri, 240 for Sat/Sun, `07:00-21:00`, `15, 5, 1`, `120`, your time zone. Change Monday to 90 → Save → Reload → still 90.
 - [ ] Enter `abc` for a day, or `25:00-26:00` for hours → Save gives a clear error and nothing is saved.
 - [ ] **Settings:** retention shows 90. Set 30 → Save → close and reopen the console → 30. Set it back to 90.

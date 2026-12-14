@@ -4,6 +4,8 @@
     powershell -ExecutionPolicy Bypass -File "C:\Program Files\Guardian\Uninstall.ps1"
   -RemoveData  also delete C:\ProgramData\Guardian (logs, settings, history).
   -Force       remove Guardian even if some changes could not be reverted (they then stay on the PC).
+               Can't be combined with -RemoveData after a failed revert: the data holds the only record
+               of those changes, so it is always kept.
 .DESCRIPTION
   If any change can't be reverted, the uninstall stops and leaves Guardian installed (and running), because
   Guardian.Service.exe and the change journal in the database are the only way to undo those changes.
@@ -49,7 +51,7 @@ try {
     if (-not $revertOk) {
         if ($RemoveData) {
             if ($svc) { Start-Service $Name -ErrorAction SilentlyContinue }
-            throw "Not deleting data: some changes weren't reverted, and the journal in $DataDir\guardian.db is the only record of them. Fix the cause (see $DataDir\logs) and run Uninstall again."
+            throw "Not deleting data: some changes weren't reverted, and the journal in $DataDir\guardian.db is the only record of them. Fix the cause (see $DataDir\logs) and run Uninstall again. To remove the program anyway and keep the data, run it with -Force and without -RemoveData."
         }
         if (-not $Force) {
             if ($svc) { Start-Service $Name -ErrorAction SilentlyContinue }   # keep protecting until it's really removed
@@ -65,10 +67,12 @@ try {
         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1072) { throw "sc.exe delete failed (exit code $LASTEXITCODE)" }
     }
 
-    # 4. Remove program files and the shortcut.
+    # 4. Remove program files and the shortcut (all-users; older versions put it in the installing admin's own menu).
     if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force }
-    $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Guardian Console.lnk'
-    if (Test-Path $lnk) { Remove-Item $lnk -Force }
+    foreach ($folder in 'CommonPrograms', 'Programs') {
+        $lnk = Join-Path ([Environment]::GetFolderPath($folder)) 'Guardian Console.lnk'
+        if (Test-Path $lnk) { Remove-Item $lnk -Force }
+    }
 
     # 5. Data.
     if ($RemoveData) {
