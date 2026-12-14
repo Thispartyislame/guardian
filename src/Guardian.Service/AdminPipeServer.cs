@@ -15,32 +15,89 @@ namespace Guardian.Service;
 /// </summary>
 public sealed class AdminPipeServer(
     GuardianDb db, SessionTracker tracker, AccountDirectory accounts, ServiceInfo info, Alerts alerts,
-    ILogger<AdminPipeServer> log) : BackgroundService
+    ILogger<AdminPipeServer> log) : GuardedBackgroundService(log)
 {
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    private int _activeHandlers;
+    private bool _createFailing;
+
+    /// <summary>
+    /// Keeps one instance listening at all times, and creates the next one *before* handing a connected
+    /// instance to its handler. If no instance of ours existed even briefly, any user could create a pipe
+    /// with our name ("squatting") and our next create would fail.
+    /// </summary>
+    protected override async Task RunAsync(CancellationToken ct)
     {
-        var first = true;
-        while (!ct.IsCancellationRequested)
+        NamedPipeServerStream? listening = null;
+        var backoff = TimeSpan.FromSeconds(2);
+        try
         {
-            NamedPipeServerStream pipe;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                pipe = Create(first);
-                first = false;
+                if (listening is null)
+                {
+                    // FirstPipeInstance when we hold no instance: then a failure means someone else owns the name.
+                    listening = TryCreate(firstInstance: Volatile.Read(ref _activeHandlers) == 0);
+                    if (listening is null)
+                    {
+                        await Task.Delay(backoff, ct);
+                        backoff = TimeSpan.FromSeconds(Math.Min(backoff.TotalSeconds * 2, 60));
+                        continue;
+                    }
+                    backoff = TimeSpan.FromSeconds(2);
+                }
+
+                try
+                {
+                    await listening.WaitForConnectionAsync(ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    log.LogWarning(ex, "Admin pipe accept failed");
+                    var failed = listening;
+                    listening = TryCreate(firstInstance: false); // replacement first, then let go of the old one
+                    await failed.DisposeAsync();
+                    continue;
+                }
+
+                var connected = listening;
+                listening = TryCreate(firstInstance: false);
+                Interlocked.Increment(ref _activeHandlers);
+                _ = Task.Run(async () =>
+                {
+                    try { await HandleAsync(connected, ct); }
+                    finally { Interlocked.Decrement(ref _activeHandlers); }
+                }, CancellationToken.None);
             }
-            catch (Exception ex) when (first && ex is UnauthorizedAccessException or IOException)
+        }
+        finally
+        {
+            if (listening is not null) await listening.DisposeAsync();
+        }
+    }
+
+    private NamedPipeServerStream? TryCreate(bool firstInstance)
+    {
+        try
+        {
+            var pipe = Create(firstInstance);
+            if (_createFailing)
             {
-                // Someone created a pipe with our name before we started (pipe squatting).
-                alerts.Warning("admin-pipe", $"Could not create the admin pipe; another process may own its name. {ex.Message}");
-                await Task.Delay(TimeSpan.FromSeconds(10), ct).ContinueWith(_ => { });
-                continue;
+                _createFailing = false;
+                alerts.Info("admin-pipe", "The admin pipe is available again.");
             }
-
-            try { await pipe.WaitForConnectionAsync(ct); }
-            catch (OperationCanceledException) { await pipe.DisposeAsync(); break; }
-            catch (Exception ex) { log.LogWarning(ex, "Admin pipe accept failed"); await pipe.DisposeAsync(); continue; }
-
-            _ = Task.Run(() => HandleAsync(pipe, ct), ct);
+            return pipe;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            log.LogWarning(ex, "Could not create the admin pipe");
+            if (!_createFailing) // one alert per outage, not one every retry
+            {
+                _createFailing = true;
+                alerts.Warning("admin-pipe",
+                    $"Could not create the admin pipe; another process may own its name (possible tampering). Retrying. {ex.Message}");
+            }
+            return null;
         }
     }
 

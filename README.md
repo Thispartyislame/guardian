@@ -10,7 +10,9 @@ lock/unlock logging. Screen time limits are stored and editable but **not enforc
 ## Get a build
 
 **Easiest:** every push builds on GitHub. Open the repo's **Actions** tab, pick the latest green
-**build** run, and download **guardian-dist** under *Artifacts*. Unzip it anywhere.
+**build** run, and download **guardian-dist** under *Artifacts*. Unzip it anywhere. The files aren't code-signed, so Windows SmartScreen may warn ("Windows
+protected your PC" → *More info* → *Run anyway*). If Smart App Control is on, it may block them; see
+TESTING.md.
 
 **Or build it yourself** on Windows with the .NET 8 SDK (`winget install Microsoft.DotNet.SDK.8`):
 
@@ -41,7 +43,9 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\Guardian\Uninstall.ps
 ```
 
 This stops the service, reverts every system change Guardian journaled, and removes the program. Your
-data in `C:\ProgramData\Guardian` is kept unless you add `-RemoveData`.
+data in `C:\ProgramData\Guardian` is kept unless you add `-RemoveData`. If any change can't be reverted,
+it stops and leaves Guardian installed and running, because Guardian is the only thing that can undo
+those changes; the message says what to fix. `-Force` removes it anyway and leaves those changes in place.
 
 ## Where things are
 
@@ -59,6 +63,10 @@ dotnet test tests/Guardian.Tests   # works on Windows, Linux or macOS
 dotnet build Guardian.sln          # Windows projects also compile on Linux/macOS (EnableWindowsTargeting)
 ```
 
+On Linux, the WPF console needs Microsoft's .NET SDK build (from packages.microsoft.com or
+dotnet-install). Ubuntu's own `dotnet-sdk-8.0` package lacks the WPF build targets; see CLAUDE.md for a
+workaround. Everything except `Guardian.Console` builds with either.
+
 To run the service in a terminal instead of as a Windows service (elevated prompt; stop the installed
 service first so the admin pipe name is free):
 
@@ -66,6 +74,8 @@ service first so the admin pipe name is free):
 dotnet run --project src\Guardian.Service -- --console
 ```
 
-Session notifications only arrive when it runs as a real service, so test sign-in logging with the installed copy.
+This mode is only for watching the service's output. Session notifications only arrive when it runs as
+a real service, and the Admin Console deliberately refuses to talk to it (the console only trusts the
+installed service running in session 0), so test with the installed copy.
 
 See [TESTING.md](TESTING.md) for the manual test checklist.

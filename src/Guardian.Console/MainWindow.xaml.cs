@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private List<LocalAccount> _accounts = new();
     private ProfileDto? _profile;
     private List<DayRow> _days = new();
+    private bool _connected;
 
     private static readonly DayOfWeek[] WeekOrder =
     {
@@ -35,10 +36,7 @@ public partial class MainWindow : Window
         ToDate.SelectedDate = DateTime.Today;
         Loaded += async (_, _) =>
         {
-            await RefreshStatus();
-            await LoadAccounts();
-            await LoadProfile();
-            await LoadSettings();
+            await RefreshStatus(); // loads accounts, profile and settings once connected
             LoadLog();
             LoadAlerts();
         };
@@ -65,22 +63,37 @@ public partial class MainWindow : Window
                                  $"{s.UnreadAlerts} warning(s) in the last 24 h";
             SessionsGrid.ItemsSource = s.Sessions.Select(x => new SessionRow(x.SessionId, x.UserName ?? "(nobody)",
                 x.Managed, x.IsLocked, x.IsConnected, Local(x.SinceUtc))).ToList();
-            StatusBarText.Text = $"Connected · refreshed {DateTime.Now:HH:mm:ss}";
+            ConnectionText.Text = $"Connected · refreshed {DateTime.Now:HH:mm:ss}";
+
+            if (!_connected)
+            {
+                // First connection, or the service came back: (re)load everything that comes from it.
+                _connected = true;
+                await LoadAccounts();
+                await LoadProfile();
+                await LoadSettings();
+            }
         }
         catch (UnauthorizedAccessException ex)
         {
-            _timer.Stop();
-            ServiceText.Text = "Refusing to talk to the admin pipe";
-            ServiceText.Foreground = System.Windows.Media.Brushes.DarkRed;
-            ServiceDetail.Text = ex.Message;
+            // Keep polling: a refusal can be momentary (e.g. during a service restart).
+            Disconnected("Refusing to talk to the admin pipe", ex.Message);
         }
         catch (Exception ex)
         {
-            ServiceText.Text = "Guardian service is not reachable";
-            ServiceText.Foreground = System.Windows.Media.Brushes.DarkRed;
-            ServiceDetail.Text = "Is it installed and running? Check Services (services.msc) for \"Guardian\". " + ex.Message;
-            StatusBarText.Text = "Not connected";
+            Disconnected("Guardian service is not reachable",
+                "Is it installed and running? Check Services (services.msc) for \"Guardian\". " + ex.Message);
         }
+    }
+
+    private void Disconnected(string title, string detail)
+    {
+        _connected = false;
+        ServiceText.Text = title;
+        ServiceText.Foreground = System.Windows.Media.Brushes.DarkRed;
+        ServiceDetail.Text = detail;
+        SessionsGrid.ItemsSource = null; // don't show stale sessions as if they were live
+        ConnectionText.Text = $"Not connected · retrying · {DateTime.Now:HH:mm:ss}";
     }
 
     // ---------------- accounts ----------------
@@ -124,13 +137,19 @@ public partial class MainWindow : Window
             WarningsBox.Text = string.Join(", ", p.WarningMinutes);
             GraceBox.Text = p.LogoffGraceSeconds.ToString();
             TimeZoneBox.SelectedValue = p.TimeZoneId;
+            SaveProfileButton.IsEnabled = true;
         }
         catch (Exception ex) { StatusBarText.Text = "Could not load screen-time settings: " + ex.Message; }
     }
 
     private async void SaveProfile_Click(object s, RoutedEventArgs e)
     {
-        if (_profile is null) return;
+        if (_profile is null)
+        {
+            MessageBox.Show(this, "The screen-time settings weren't loaded from the service, so nothing was saved. Reloading them now.", "Guardian");
+            await LoadProfile();
+            return;
+        }
         try
         {
             var minutes = new Dictionary<DayOfWeek, int>();

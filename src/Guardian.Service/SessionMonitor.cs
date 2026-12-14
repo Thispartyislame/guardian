@@ -15,19 +15,20 @@ public sealed class SessionMonitor(GuardianDb db, SessionTracker tracker, ILogge
     public Task StartAsync(CancellationToken ct)
     {
         Record(SessionEventKind.ServiceStart, null, null);
-        try
+        IReadOnlyList<Wts.SessionEntry> sessions;
+        try { sessions = Wts.EnumerateSessions(); }
+        catch (Exception ex) { log.LogError(ex, "Could not enumerate existing sessions"); return Task.CompletedTask; }
+
+        foreach (var s in sessions)
         {
-            foreach (var s in Wts.EnumerateSessions())
-            {
-                if (s.SessionId == 0) continue; // services
-                var user = Wts.GetSessionUser(s.SessionId);
-                if (user is null) continue; // sign-in screen, RDP listener...
-                Record(SessionEventKind.Present, s.SessionId, user);
-                if (s.State == Wts.ConnectState.Disconnected)
-                    tracker.Apply(SessionEventKind.ConsoleDisconnect, s.SessionId, user, DateTimeOffset.UtcNow);
-            }
+            if (s.SessionId == 0) continue; // services
+            // One unreadable session must not stop us recording the others.
+            var user = SafeUser(s.SessionId);
+            if (user is null) continue; // sign-in screen, RDP listener...
+            Record(SessionEventKind.Present, s.SessionId, user);
+            if (s.State == Wts.ConnectState.Disconnected)
+                tracker.Apply(SessionEventKind.ConsoleDisconnect, s.SessionId, user, DateTimeOffset.UtcNow);
         }
-        catch (Exception ex) { log.LogError(ex, "Could not enumerate existing sessions"); }
         return Task.CompletedTask;
     }
 

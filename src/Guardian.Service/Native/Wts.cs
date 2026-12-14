@@ -63,7 +63,13 @@ internal static class Wts
         try
         {
             using var identity = new WindowsIdentity(token);
-            return identity.User is { } sid ? new UserRef(sid.Value, identity.Name) : null;
+            if (identity.User is not { } sid) return null;
+            // The SID is what matters (managed accounts are keyed by it); the name is only for display,
+            // and looking it up can fail, e.g. for a Microsoft account while offline.
+            string name;
+            try { name = identity.Name; }
+            catch (Exception) { name = sid.Value; }
+            return new UserRef(sid.Value, name);
         }
         finally { CloseHandle(token); }
     }

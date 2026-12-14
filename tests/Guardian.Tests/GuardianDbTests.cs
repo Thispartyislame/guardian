@@ -92,6 +92,37 @@ public sealed class GuardianDbTests : IDisposable
     }
 
     [Fact]
+    public void Text_filter_treats_like_wildcards_literally()
+    {
+        using var db = GuardianDb.Open(DbPath);
+        var t = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
+        db.AddSessionEvent(new(t, SessionEventKind.Logon, 2, new UserRef("S-1-5-21-1-1001", "PC\\kid_2"), true));
+        db.AddSessionEvent(new(t, SessionEventKind.Logon, 3, new UserRef("S-1-5-21-1-1002", "PC\\kidX2"), true));
+        db.AddSessionEvent(new(t, SessionEventKind.Logon, 4, new UserRef("S-1-5-21-1-1003", "PC\\100%"), true));
+        Assert.Equal("PC\\kid_2", Assert.Single(db.GetSessionEvents(t, t.AddDays(1), text: "kid_2")).User!.Name);
+        Assert.Single(db.GetSessionEvents(t, t.AddDays(1), text: "%"));
+        Assert.Single(db.GetSessionEvents(t, t.AddDays(1), text: "_2"));
+        Assert.Equal(3, db.GetSessionEvents(t, t.AddDays(1), text: "PC\\").Count);
+    }
+
+    [Fact]
+    public void Newer_schema_is_flagged_not_silently_used()
+    {
+        using (var db = GuardianDb.Open(DbPath)) { }
+        using (var raw = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath};Pooling=False"))
+        {
+            raw.Open();
+            using var cmd = raw.CreateCommand();
+            cmd.CommandText = "PRAGMA user_version = 99;";
+            cmd.ExecuteNonQuery();
+        }
+        using var again = GuardianDb.Open(DbPath);
+        Assert.Contains("v99", again.NewerSchemaWarning);
+        using var fresh = GuardianDb.Open(Path.Combine(_dir, "other.db"));
+        Assert.Null(fresh.NewerSchemaWarning);
+    }
+
+    [Fact]
     public void Journal_entries_round_trip_and_mark_reverted_by_target()
     {
         using var db = GuardianDb.Open(DbPath);

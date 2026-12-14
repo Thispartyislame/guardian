@@ -5,7 +5,11 @@
         WindowStartupLocation="CenterScreen" FontSize="13">
   <DockPanel>
     <Border DockPanel.Dock="Bottom" Background="#F3F3F3" BorderBrush="#DDD" BorderThickness="0,1,0,0" Padding="10,4">
-      <TextBlock x:Name="StatusBarText" Text="Connecting to the Guardian service…"/>
+      <DockPanel>
+        <!-- Connection state is refreshed every 5 s; messages from loads and saves stay on the left. -->
+        <TextBlock x:Name="ConnectionText" DockPanel.Dock="Right" Foreground="#666" Text="Connecting…"/>
+        <TextBlock x:Name="StatusBarText" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
     </Border>
 
     <TabControl Margin="8">
@@ -72,7 +76,7 @@
             </ItemsControl>
 
             <TextBlock Text="Allowed hours" FontWeight="SemiBold" Margin="0,14,0,2"/>
-            <TextBlock Style="{StaticResource Note}" Text="One or more windows separated by commas, 24-hour clock, e.g. 07:00-21:00 or 07:00-08:00, 15:00-21:00. Outside these the session is locked."/>
+            <TextBlock Style="{StaticResource Note}" Text="One or more windows separated by commas, 24-hour clock, e.g. 07:00-21:00 or 07:00-08:00, 15:00-21:00. Outside these the session is locked. Use 00:00-00:00 for no time-of-day limit."/>
             <TextBox x:Name="WindowsBox" Width="300" HorizontalAlignment="Left"/>
 
             <TextBlock Text="Warnings (minutes before time runs out)" FontWeight="SemiBold" Margin="0,14,0,4"/>
@@ -86,7 +90,7 @@
             <ComboBox x:Name="TimeZoneBox" Width="420" HorizontalAlignment="Left" DisplayMemberPath="DisplayName" SelectedValuePath="Id"/>
 
             <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-              <Button Content="Save" Click="SaveProfile_Click"/>
+              <Button x:Name="SaveProfileButton" Content="Save" Click="SaveProfile_Click" IsEnabled="False"/>
               <Button Content="Reload" Click="ReloadProfile_Click"/>
             </StackPanel>
           </StackPanel>

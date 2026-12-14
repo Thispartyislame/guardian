@@ -1,5 +1,6 @@
 using Guardian.Core;
 using Guardian.Data;
+using Guardian.Service.Native;
 using Microsoft.Win32;
 
 namespace Guardian.Service;
@@ -7,6 +8,7 @@ namespace Guardian.Service;
 /// <summary>
 /// The only way Guardian writes to the registry. Each change is journaled with the previous value before
 /// it's made, so "Guardian.Service.exe --revert-all" (run by Uninstall.ps1) can put everything back.
+/// Paths under HKEY_USERS\&lt;SID&gt; work whether or not that user is signed in (see UserHive).
 /// Used from Phase 2 on; Phase 1 only ships the mechanism.
 /// </summary>
 public sealed class RegistryChanges(GuardianDb db, ILogger log)
@@ -14,44 +16,44 @@ public sealed class RegistryChanges(GuardianDb db, ILogger log)
     /// <param name="keyPath">Full path, e.g. HKEY_USERS\S-1-5-21-...\Software\Policies\Google\Chrome</param>
     public void Set(string keyPath, string name, object value, RegistryValueKind kind)
     {
-        var (root, sub) = Split(keyPath);
-        using var _ = root;
-        EnsureKey(root, sub, keyPath);
-        using var key = root.OpenSubKey(sub, writable: true) ?? throw new IOException($"Cannot open {keyPath}");
-
-        var newText = RegistryValueCodec.Encode(kind.ToString(), value);
-        var prev = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-        var prevKind = prev is null ? (RegistryValueKind?)null : key.GetValueKind(name);
-        if (prev is not null && prevKind == kind && RegistryValueCodec.Encode(kind.ToString(), prev) == newText)
-            return;
-
-        var alreadyJournaled = db.GetJournal().Any(e => e.RevertedUtc is null && e.Kind == JournalKinds.RegistryValue
-            && e.Target.Equals(keyPath, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (!alreadyJournaled)
-            db.AddJournal(JournalKinds.RegistryValue, keyPath, name, prev is not null, prevKind?.ToString(),
-                prev is null ? null : RegistryValueCodec.Encode(prevKind!.Value.ToString(), prev), newText);
-
-        key.SetValue(name, value, kind);
-        log.LogInformation("Registry set {Key}\\{Name} = {Value}", keyPath, name, newText);
-    }
-
-    /// <summary>Creates missing keys one level at a time, journaling each one we create.</summary>
-    private void EnsureKey(RegistryKey root, string sub, string fullPath)
-    {
-        var parts = sub.Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        var rootName = fullPath[..fullPath.IndexOf('\\')];
-        for (var i = 1; i <= parts.Length; i++)
+        var path = RegistryPath.Parse(keyPath);
+        using var hive = path.UserSid is null ? null : UserHive.Acquire(path.UserSid, log);
+        using (var root = OpenRoot(path))
         {
-            var partial = string.Join('\\', parts.Take(i));
-            using var existing = root.OpenSubKey(partial);
-            if (existing is not null) continue;
-            db.AddJournal(JournalKinds.RegistryKey, rootName + "\\" + partial, null, false, null, null, null);
-            root.CreateSubKey(partial)?.Dispose();
+            // Create missing keys one level at a time and journal each one we really created.
+            foreach (var partial in path.KeysToEnsure())
+            {
+                using (var existing = root.OpenSubKey(partial))
+                    if (existing is not null) continue;
+                using (var created = root.CreateSubKey(partial))
+                    if (created is null) throw new IOException($@"Could not create {path.Hive}\{partial}");
+                db.AddJournal(JournalKinds.RegistryKey, $@"{path.Hive}\{partial}", null, false, null, null, null);
+            }
+
+            using var key = root.OpenSubKey(path.SubKey, writable: true) ?? throw new IOException($"Cannot open {keyPath}");
+            var newText = RegistryValueCodec.Encode(kind.ToString(), value);
+            var prev = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            var prevKind = prev is null ? (RegistryValueKind?)null : key.GetValueKind(name);
+            if (prev is not null && prevKind == kind && RegistryValueCodec.Encode(kind.ToString(), prev) == newText)
+                return;
+
+            // Only the first change to a value records the true original; later ones would record Guardian's own value.
+            var alreadyJournaled = db.GetJournal().Any(e => e.RevertedUtc is null && e.Kind == JournalKinds.RegistryValue
+                && e.Target.Equals(keyPath, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (!alreadyJournaled)
+                db.AddJournal(JournalKinds.RegistryValue, keyPath, name, prev is not null, prevKind?.ToString(),
+                    prev is null ? null : RegistryValueCodec.Encode(prevKind!.Value.ToString(), prev), newText);
+
+            key.SetValue(name, value, kind);
+            log.LogInformation("Registry set {Key}\\{Name} = {Value}", keyPath, name, newText);
         }
     }
 
-    /// <summary>Undo every journaled change, newest first. Returns the number of failures.</summary>
+    /// <summary>
+    /// Undo every journaled change, newest first. Returns the number of failures. A failed entry stays
+    /// unreverted in the journal, so running this again retries it.
+    /// </summary>
     public int RevertAll()
     {
         var failures = 0;
@@ -72,16 +74,19 @@ public sealed class RegistryChanges(GuardianDb db, ILogger log)
         return failures;
     }
 
-    private static void Revert(JournalEntry e)
+    private void Revert(JournalEntry e)
     {
-        var (root, sub) = Split(e.Target);
-        using var _ = root;
+        var path = RegistryPath.Parse(e.Target);
+        // Load the user's hive if they're signed out. If it can't be loaded this throws, so the entry
+        // is not wrongly marked as reverted.
+        using var hive = path.UserSid is null ? null : UserHive.Acquire(path.UserSid, log);
+        using var root = OpenRoot(path);
         switch (e.Kind)
         {
             case JournalKinds.RegistryValue:
             {
-                using var key = root.OpenSubKey(sub, writable: true);
-                if (key is null) return; // already gone
+                using var key = root.OpenSubKey(path.SubKey, writable: true);
+                if (key is null) return; // hive is present and the key really is gone
                 if (e.PreviousExisted && e.PreviousType is { } t && e.PreviousValue is { } v)
                     key.SetValue(e.Name ?? "", RegistryValueCodec.Decode(t, v), Enum.Parse<RegistryValueKind>(t));
                 else
@@ -90,10 +95,13 @@ public sealed class RegistryChanges(GuardianDb db, ILogger log)
             }
             case JournalKinds.RegistryKey:
             {
-                using var key = root.OpenSubKey(sub);
-                if (key is null) return;
-                if (key.ValueCount == 0 && key.SubKeyCount == 0)
-                    root.DeleteSubKey(sub, throwOnMissingSubKey: false);
+                bool empty;
+                using (var key = root.OpenSubKey(path.SubKey))
+                {
+                    if (key is null) return;
+                    empty = key.ValueCount == 0 && key.SubKeyCount == 0;
+                }
+                if (empty) root.DeleteSubKey(path.SubKey, throwOnMissingSubKey: false);
                 break; // not empty: someone else put things there, leave it
             }
             default:
@@ -101,16 +109,6 @@ public sealed class RegistryChanges(GuardianDb db, ILogger log)
         }
     }
 
-    private static (RegistryKey Root, string Sub) Split(string path)
-    {
-        var i = path.IndexOf('\\');
-        if (i < 0) throw new ArgumentException($"Not a full registry path: {path}");
-        var hive = path[..i].ToUpperInvariant() switch
-        {
-            "HKEY_LOCAL_MACHINE" or "HKLM" => RegistryHive.LocalMachine,
-            "HKEY_USERS" or "HKU" => RegistryHive.Users,
-            _ => throw new ArgumentException($"Guardian only writes HKLM or HKEY_USERS, not {path[..i]}"),
-        };
-        return (RegistryKey.OpenBaseKey(hive, RegistryView.Registry64), path[(i + 1)..]);
-    }
+    private static RegistryKey OpenRoot(RegistryPath p) => RegistryKey.OpenBaseKey(
+        p.Hive == "HKEY_USERS" ? RegistryHive.Users : RegistryHive.LocalMachine, RegistryView.Registry64);
 }

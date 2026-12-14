@@ -40,7 +40,9 @@ Saved workflows in `.claude/workflows/` (ask Claude to "run the build-phase work
   installer-docs), then a skeptic per area tries to refute each finding. Returns confirmed / uncertain /
   refuted; edits nothing.
 
-A full `build-phase` run uses about 14 agents. After it, the orchestrator reads the diff, runs
+Agent definitions in `.claude/agents/` load when a session starts; in the session that creates or edits
+them, the workflows fall back to default agents told to follow the same file. A full `build-phase` run
+uses about 14 agents. After it, the orchestrator reads the diff, runs
 `dotnet build` + `dotnet test` itself, updates Status below, and commits.
 
 ## Building in a Linux container
@@ -53,5 +55,9 @@ Ubuntu's `dotnet-sdk-8.0` package lacks the WPF targets. Copy
 - Phase 1 done (built and unit-tested on Linux, not yet run on Windows): service, session logging,
   admin pipe, console (Overview, Accounts, Screen time editor, Sign-in log, Alerts, Settings),
   installer/uninstaller, change journal, CI build.
+- Phase 1 reviewed by the `review` workflow (19 confirmed findings, all fixed): hive loading for
+  HKEY_USERS changes, crash-restart for failed background loops, pipe-name squatting, data-folder
+  owner/link checks, installer upgrade rollback, uninstall refusing to drop the journal, console stale
+  states, all-day windows (00:00-00:00), LIKE escaping, newer-schema alert.
 - Next: Phase 2. Starting session lock state at service start is not read yet (assumed unlocked); read it
   with `WTSQuerySessionInformation(WTSSessionInfoEx)` in Phase 2.

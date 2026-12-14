@@ -8,13 +8,16 @@ public enum FilterMode { Blocklist, Allowlist }
 
 /// <summary>
 /// A time-of-day window in the profile's time zone. If End is earlier than Start the window wraps past
-/// midnight (e.g. 22:00-02:00).
+/// midnight (e.g. 22:00-02:00). Start == End means the whole day (e.g. 00:00-00:00).
 /// </summary>
 public sealed record TimeWindow(TimeOnly Start, TimeOnly End)
 {
+    public bool IsAllDay => Start == End;
+
     public bool Contains(TimeOnly t) =>
-        Start < End ? t >= Start && t < End
-                    : t >= Start || t < End;
+        IsAllDay ? true
+        : Start < End ? t >= Start && t < End
+                      : t >= Start || t < End;
 
     public override string ToString() => $"{Start:HH\\:mm}-{End:HH\\:mm}";
 
@@ -93,9 +96,7 @@ public sealed record ProfileSettings
             if (!DailyMinutes.ContainsKey(d)) errors.Add($"No allowance set for {d}.");
             else if (DailyMinutes[d] is < 0 or > 1440) errors.Add($"{d}: allowance must be 0-1440 minutes.");
         }
-        if (AllowedWindows.Count == 0) errors.Add("At least one allowed-hours window is required.");
-        foreach (var w in AllowedWindows)
-            if (w.Start == w.End) errors.Add($"Allowed window {w} has the same start and end.");
+        if (AllowedWindows.Count == 0) errors.Add("At least one allowed-hours window is required (use 00:00-00:00 for all day).");
         if (WarningMinutes.Any(m => m is <= 0 or > 120)) errors.Add("Warning times must be 1-120 minutes.");
         if (WarningMinutes.Distinct().Count() != WarningMinutes.Count) errors.Add("Warning times must be distinct.");
         if (LogoffGraceSeconds is < 0 or > 1800) errors.Add("Logoff grace must be 0-1800 seconds.");

@@ -50,6 +50,9 @@ public sealed class GuardianDb : IDisposable
         return db;
     }
 
+    /// <summary>Set when the database was created by a newer Guardian (e.g. after a downgrade). The service raises it as an alert.</summary>
+    public string? NewerSchemaWarning { get; private set; }
+
     public int SchemaVersion => (int)(long)Scalar("PRAGMA user_version;")!;
 
     private void Migrate()
@@ -57,6 +60,9 @@ public sealed class GuardianDb : IDisposable
         lock (_gate)
         {
             var v = SchemaVersion;
+            if (v > Migrations.All.Length)
+                NewerSchemaWarning = $"The database is schema v{v} but this Guardian version only knows v{Migrations.All.Length}. " +
+                                     "An older Guardian was installed over a newer one; install the newer version again.";
             for (var i = v; i < Migrations.All.Length; i++)
             {
                 using var tx = _conn.BeginTransaction();
@@ -134,12 +140,14 @@ public sealed class GuardianDb : IDisposable
     public IReadOnlyList<SessionEvent> GetSessionEvents(DateTimeOffset fromUtc, DateTimeOffset toUtc,
         string? text = null, bool managedOnly = false, int limit = 5000)
     {
-        var like = string.IsNullOrWhiteSpace(text) ? null : $"%{text.Trim()}%";
+        // Escape LIKE wildcards so searching for "kid_2" doesn't also match "kidX2".
+        var like = string.IsNullOrWhiteSpace(text) ? null
+            : "%" + text.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
         return Query("""
             SELECT ts_utc, kind, session_id, sid, user_name, managed FROM session_event
             WHERE ts_utc >= $from AND ts_utc < $to
               AND ($m = 0 OR managed = 1)
-              AND ($like IS NULL OR user_name LIKE $like OR kind LIKE $like)
+              AND ($like IS NULL OR user_name LIKE $like ESCAPE '\' OR kind LIKE $like ESCAPE '\')
             ORDER BY ts_utc DESC, id DESC LIMIT $lim
             """,
             r => new SessionEvent(

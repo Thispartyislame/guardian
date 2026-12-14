@@ -12,9 +12,19 @@ using Serilog.Events;
 var interactive = args.Contains("--console") || args.Contains("--revert-all");
 
 // Lock down the data folder before anything (including the log) is written into it.
-string? aclFix = null;
+IReadOnlyList<string> aclFixes = Array.Empty<string>();
 Exception? aclError = null;
-try { aclFix = DataDirectoryGuard.EnsureSecure(GuardianPaths.DataDirectory); }
+try
+{
+    // Taking ownership of something another user planted needs these (held by SYSTEM and elevated admins,
+    // but switched off by default).
+    try { Guardian.Service.Native.Privileges.Enable("SeTakeOwnershipPrivilege", "SeRestorePrivilege"); }
+    catch (Exception) { /* best effort; EnsureSecure reports anything it then can't fix */ }
+    HashSet<string> admins;
+    try { admins = Guardian.Service.Native.NetApi.AdministratorMemberSids(); }
+    catch (Exception) { admins = new HashSet<string>(); } // stricter: only SYSTEM/Administrators may own files
+    aclFixes = DataDirectoryGuard.EnsureSecure(GuardianPaths.DataDirectory, admins);
+}
 catch (Exception ex) { aclError = ex; }
 
 var logConfig = new LoggerConfiguration()
@@ -58,9 +68,14 @@ try
     var host = builder.Build();
     var info = host.Services.GetRequiredService<ServiceInfo>();
     Log.Information("Guardian service {Version} starting (interactive={Interactive})", info.Version, interactive);
-    if (aclFix is not null)
-        host.Services.GetRequiredService<Alerts>().Warning("data-acl",
-            $"The data folder's permissions were wrong ({aclFix}) and have been reset to SYSTEM + Administrators.");
+    var alerts = host.Services.GetRequiredService<Alerts>();
+    if (aclFixes.Count > 0)
+        alerts.Warning("data-acl",
+            $"The data folder's permissions were wrong and have been reset to SYSTEM + Administrators: {string.Join("; ", aclFixes)}");
+    if (aclError is not null)
+        alerts.Warning("data-acl", $"Could not check the data folder's permissions: {aclError.Message}");
+    if (host.Services.GetRequiredService<GuardianDb>().NewerSchemaWarning is { } schema)
+        alerts.Warning("db", schema);
 
     await host.RunAsync();
     return 0;
@@ -68,7 +83,10 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "Guardian service crashed");
-    return 1; // non-zero exit makes the Service Control Manager apply its restart-on-failure actions
+    // Reached only for failures before or during startup. A non-zero exit while the service hasn't reported
+    // "stopped" counts as a crash, so Windows applies the restart-on-failure actions. Failures in background
+    // loops after startup are handled by GuardedBackgroundService.
+    return 1;
 }
 finally
 {

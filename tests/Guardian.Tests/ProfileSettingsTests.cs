@@ -58,7 +58,7 @@ public class ProfileSettingsTests
             TimeZoneId = "Not/AZone",
         };
         var errors = p.Validate();
-        Assert.Equal(4, errors.Count);
+        Assert.Equal(3, errors.Count); // same start/end is allowed: it means all day
         Assert.Contains((Default() with { AllowedWindows = new() }).Validate(), e => e.Contains("At least one"));
     }
 
@@ -93,6 +93,18 @@ public class TimeWindowTests
     [InlineData(12, 0, false)]
     public void Overnight_window_wraps_midnight(int h, int m, bool expected) =>
         Assert.Equal(expected, W(22, 0, 2, 0).Contains(new TimeOnly(h, m)));
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(12, 0)]
+    [InlineData(23, 59)]
+    public void Same_start_and_end_means_all_day(int h, int m)
+    {
+        var w = W(0, 0, 0, 0);
+        Assert.True(w.IsAllDay);
+        Assert.True(w.Contains(new TimeOnly(h, m, 30)));
+        Assert.Empty((ProfileSettings.CreateDefault("UTC") with { AllowedWindows = new() { w } }).Validate());
+    }
 
     [Fact]
     public void ParseList_handles_one_or_many()
