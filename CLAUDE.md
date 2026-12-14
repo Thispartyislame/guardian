@@ -19,6 +19,30 @@ Windows 11 parental control. C#/.NET 8. Design and phase plan: `ARCHITECTURE.md`
 - The agent is untrusted: enforcement decisions are made in the service.
 - Explain non-obvious Windows choices in comments (the owner is a hobbyist, not a Windows internals expert).
 
+## Multi-agent setup (orchestrator + specialists)
+The main session is the orchestrator: it talks to the owner, runs the workflows, checks the result,
+and commits. The work is done by specialists defined in `.claude/agents/`:
+
+| Agent | Owns |
+|---|---|
+| `core-data` | `Guardian.Core`, `Guardian.Data`, `Guardian.Ipc`, `tests/` |
+| `windows-service` | `Guardian.Service`, Win32 interop |
+| `console-wpf` | `Guardian.Console` (and the future agent's UI) |
+| `installer-docs` | `installer/`, CI, README/ARCHITECTURE/TESTING, CLAUDE.md status |
+| `reviewer` | read-only bug review |
+
+Saved workflows in `.claude/workflows/` (ask Claude to "run the build-phase workflow"):
+- `build-phase` with `{ phase: "2" }`: plan → specialists implement in dependency order
+  (core-data → windows-service → console-wpf → installer-docs; sequential because they share one
+  working tree) → nested `review` → one fixer applies confirmed findings. Leaves changes uncommitted.
+  `{ reviewOnly: true, focus: "..." }` skips straight to review + fix.
+- `review` with optional `{ focus, areas }`: one reviewer per area (service, ipc-console, core-data,
+  installer-docs), then a skeptic per area tries to refute each finding. Returns confirmed / uncertain /
+  refuted; edits nothing.
+
+A full `build-phase` run uses about 14 agents. After it, the orchestrator reads the diff, runs
+`dotnet build` + `dotnet test` itself, updates Status below, and commits.
+
 ## Building in a Linux container
 Ubuntu's `dotnet-sdk-8.0` package lacks the WPF targets. Copy
 `sdk/*/Sdks/Microsoft.NET.Sdk.WindowsDesktop` from Microsoft's SDK .deb
